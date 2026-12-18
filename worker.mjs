@@ -2,8 +2,8 @@
 export default {
  async fetch(req,env){
   const u=new URL(req.url)
-  if(u.pathname==='/')return Response.json({game:'Anime Crystal',protocol:21})
-  if(!/^\/v21\/[A-F0-9]{10}$/.test(u.pathname)||req.headers.get('Upgrade')?.toLowerCase()!=='websocket')return new Response('Invalid room',{status:400})
+  if(u.pathname==='/')return Response.json({game:'Anime Crystal',protocol:21,rooms:24})
+  if(!/^\/v(21|24)\/[A-F0-9]{10}$/.test(u.pathname)||req.headers.get('Upgrade')?.toLowerCase()!=='websocket')return new Response('Invalid room',{status:400})
   return env.ROOMS.get(env.ROOMS.idFromName(u.pathname)).fetch(req)
  }
 }
@@ -13,6 +13,11 @@ export class Duel{
   const [client,socket]=Object.values(new WebSocketPair())
   socket.accept()
   const q=new URL(req.url).searchParams
+  if(new URL(req.url).pathname.startsWith('/v24/')){
+   this.lobby??=new Lobby()
+   this.lobby.enter(socket,q)
+   return new Response(null,{status:101,webSocket:client})
+  }
   this.join(socket,q.get('create')==='1',Number(q.get('hero')),Number(q.get('map')))
   return new Response(null,{status:101,webSocket:client})
  }
@@ -47,5 +52,72 @@ export class Duel{
  end(){
   clearTimeout(this.timer)
   for(const p of this.players.splice(0))try{p.ws.close(1000,'end')}catch{}
+ }
+}
+
+// Private rooms, isolated from the original X1 protocol.
+const clean=(s,n)=>String(s||'').normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu,'').trim().slice(0,n)
+export class Lobby {
+ constructor(){this.members=[];this.live=false}
+ send(p,obj){if(!p.out)try{p.socket.send(JSON.stringify(obj))}catch{}}
+ refresh(){
+  const users=this.members.map(({name,hero})=>({name,hero}))
+  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live}))
+ }
+ end(){
+  clearTimeout(this.timer)
+  this.live=false
+  for(const p of this.members.splice(0))try{p.socket.close(1000,'end')}catch{}
+ }
+ leave(p){
+  const i=this.members.indexOf(p)
+  if(i<0||p.out)return
+  if(!this.live){
+   if(!i)return this.end()
+   this.members.splice(i,1);this.refresh();return
+  }
+  p.out=true
+  if(this.members.every(m=>m.out))return this.end()
+  this.flush()
+ }
+ flush(){
+  while(this.live&&this.members.every(p=>p.out||p.queue.length)){
+   const packet=this.members.map(p=>p.out?-1:p.queue.shift())
+   for(const m of this.members)this.send(m,packet)
+  }
+ }
+ enter(socket,q){
+  const host=q.get('create')==='1',hero=Number(q.get('hero'))
+  if(!Number.isInteger(hero)||hero<0||hero>=70)return socket.close(4004,'hero')
+  if(host){
+   if(this.members.length)return socket.close(4002,'busy')
+   const map=+q.get('map'),max=+q.get('max'),duration=+q.get('duration')
+   if(![2,3,4].includes(max)||![60,90,120,180].includes(duration)||!Number.isInteger(map)||map<0||map>10)return socket.close(4004,'rules')
+   this.rules={title:clean(q.get('title'),24)||'Arena',map,max,duration}
+   this.timer=setTimeout(()=>this.end(),300000)
+  }else{
+   if(!this.members.length)return socket.close(4001,'missing')
+   if(this.live)return socket.close(4003,'started')
+   if(this.members.length>=this.rules.max)return socket.close(4002,'full')
+  }
+  const p={socket,hero,name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
+  this.members.push(p)
+  socket.addEventListener('close',()=>this.leave(p))
+  socket.addEventListener('error',()=>this.leave(p))
+  socket.addEventListener('message',({data})=>{
+   if(!this.members.includes(p)||p.out)return
+   if(!this.live){
+    if(data==='start'&&host&&this.members.length>=2){
+     clearTimeout(this.timer);this.live=true;this.start=Date.now()
+     this.timer=setTimeout(()=>this.end(),(this.rules.duration+65)*1000)
+     this.refresh()
+    }
+    return
+   }
+   if(data==='start')return
+   if(typeof data!=='string'||!/^\d{1,8}$/.test(data)||Number(data)>=2**26||p.queue.length>=64||++p.frames>32+(Date.now()-this.start)/35)return this.end()
+   p.queue.push(Number(data));this.flush()
+  })
+  this.refresh()
  }
 }
