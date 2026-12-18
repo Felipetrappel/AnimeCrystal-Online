@@ -2,8 +2,8 @@
 export default {
  async fetch(req,env){
   const u=new URL(req.url)
-  if(u.pathname==='/')return Response.json({game:'Anime Crystal',protocol:21,rooms:24})
-  if(!/^\/v(21|24)\/[A-F0-9]{10}$/.test(u.pathname)||req.headers.get('Upgrade')?.toLowerCase()!=='websocket')return new Response('Invalid room',{status:400})
+  if(u.pathname==='/')return Response.json({game:'Anime Crystal',protocol:21,rooms:25})
+  if(!/^\/v(21|24|25)\/[A-F0-9]{10}$/.test(u.pathname)||req.headers.get('Upgrade')?.toLowerCase()!=='websocket')return new Response('Invalid room',{status:400})
   return env.ROOMS.get(env.ROOMS.idFromName(u.pathname)).fetch(req)
  }
 }
@@ -13,8 +13,9 @@ export class Duel{
   const [client,socket]=Object.values(new WebSocketPair())
   socket.accept()
   const q=new URL(req.url).searchParams
-  if(new URL(req.url).pathname.startsWith('/v24/')){
-   this.lobby??=new Lobby()
+  const open=new URL(req.url).pathname.startsWith('/v25/')
+  if(open||new URL(req.url).pathname.startsWith('/v24/')){
+   this.lobby??=new Lobby(open)
    this.lobby.enter(socket,q)
    return new Response(null,{status:101,webSocket:client})
   }
@@ -58,7 +59,7 @@ export class Duel{
 // Private rooms, isolated from the original X1 protocol.
 const clean=(s,n)=>String(s||'').normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu,'').trim().slice(0,n)
 export class Lobby {
- constructor(){this.members=[];this.live=false}
+ constructor(open=false){this.open=open;this.members=[];this.live=false}
  send(p,obj){if(!p.out)try{p.socket.send(JSON.stringify(obj))}catch{}}
  refresh(){
   const users=this.members.map(({name,hero})=>({name,hero}))
@@ -83,7 +84,8 @@ export class Lobby {
  flush(){
   while(this.live&&this.members.every(p=>p.out||p.queue.length)){
    const packet=this.members.map(p=>p.out?-1:p.queue.shift())
-   for(const m of this.members)this.send(m,packet)
+   const wire=JSON.stringify(packet)
+   for(const m of this.members)if(!m.out)try{m.socket.send(wire)}catch{}
   }
  }
  enter(socket,q){
@@ -92,13 +94,13 @@ export class Lobby {
   if(host){
    if(this.members.length)return socket.close(4002,'busy')
    const map=+q.get('map'),max=+q.get('max'),duration=+q.get('duration')
-   if(![2,3,4].includes(max)||![60,90,120,180].includes(duration)||!Number.isInteger(map)||map<0||map>10)return socket.close(4004,'rules')
+   if(!(this.open?max===0:[2,3,4].includes(max))||![60,90,120,180].includes(duration)||!Number.isInteger(map)||map<0||map>10)return socket.close(4004,'rules')
    this.rules={title:clean(q.get('title'),24)||'Arena',map,max,duration}
    this.timer=setTimeout(()=>this.end(),300000)
   }else{
    if(!this.members.length)return socket.close(4001,'missing')
    if(this.live)return socket.close(4003,'started')
-   if(this.members.length>=this.rules.max)return socket.close(4002,'full')
+   if(this.rules.max&&this.members.length>=this.rules.max)return socket.close(4002,'full')
   }
   const p={socket,hero,name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
   this.members.push(p)
@@ -109,14 +111,24 @@ export class Lobby {
    if(!this.live){
     if(data==='start'&&host&&this.members.length>=2){
      clearTimeout(this.timer);this.live=true;this.start=Date.now()
+     for(const m of this.members)m.last=this.start
      this.timer=setTimeout(()=>this.end(),(this.rules.duration+65)*1000)
      this.refresh()
     }
     return
    }
    if(data==='start')return
-   if(typeof data!=='string'||!/^\d{1,8}$/.test(data)||Number(data)>=2**26||p.queue.length>=64||++p.frames>32+(Date.now()-this.start)/35)return this.end()
-   p.queue.push(Number(data));this.flush()
+   if(typeof data!=='string'||!/^\d{1,8}$/.test(data)||Number(data)>=2**26||!this.open&&p.queue.length>=64||++p.frames>32+(Date.now()-this.start)/35){
+    if(!this.open)return this.end()
+    this.leave(p);return socket.close(4004,'input')
+   }
+   if(this.open&&p.queue.length>=64){
+    for(const m of this.members)if(!m.out&&!m.queue.length&&Date.now()-m.last>2100){
+     this.leave(m);try{m.socket.close(4005,'timeout')}catch{}
+    }
+    if(p.queue.length>=64)return
+   }
+   p.last=Date.now();p.queue.push(Number(data));this.flush()
   })
   this.refresh()
  }
