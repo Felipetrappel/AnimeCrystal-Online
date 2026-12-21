@@ -16,7 +16,7 @@ export default {
    socket.close(1000,'done')
    return new Response(null,{status:101,webSocket:client})
   }
-  if(u.pathname==='/')return Response.json({game:'Anime Crystal',protocol:21,rooms:25})
+  if(u.pathname==='/')return Response.json({game:'Anime Crystal',protocol:21,rooms:25,guard29:1})
   if(!/^\/v(21|24|25)\/[A-F0-9]{10}$/.test(u.pathname)||req.headers.get('Upgrade')?.toLowerCase()!=='websocket')return new Response('Invalid room',{status:400})
   return env.ROOMS.get(env.ROOMS.idFromName(u.pathname)).fetch(req)
  }
@@ -50,6 +50,11 @@ export class Duel{
    this.v28=path.startsWith('/v28/')
    this.modern=true
    this.lobby??=new Lobby(true,entry=>this.publish(path.slice(-10),entry),true)
+   if(this.v29){
+    const why=check29(q)
+    if(why){reject29(socket,why);return new Response(null,{status:101,webSocket:client})}
+    this.lobby.guard29=true
+   }
    this.lobby.auth(socket,q)
    return new Response(null,{status:101,webSocket:client})
   }
@@ -98,6 +103,33 @@ export class Duel{
 
 // Private rooms, isolated from the original X1 protocol.
 const clean=(s,n)=>String(s||'').normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu,'').trim().slice(0,n)
+// Protocol 29. The server owns the simulation clock and relays controls only.
+const formCount=[7, 7, 5, 4, 7, 7, 7, 6, 7, 5, 5, 6, 6, 4, 7, 5, 7, 7, 7, 5, 6, 7, 5, 4, 4, 2, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 7, 2, 2, 2, 2, 2, 2, 2, 2, 7, 7, 3, 2, 7, 5, 4, 7, 1, 7, 7, 7, 7, 7, 7, 4, 4, 4, 4, 4, 4, 4]
+function reject29(socket,why){
+ console.warn(JSON.stringify({event:'room_guard',reason:why,protocol:29}))
+ try{socket.close(4004,'invalid input')}catch{}
+}
+function check29(q){
+ const host=q.get('create')==='1'
+ const permitted=new Set(['create','hero','forms','equipped','region','name'])
+ if(host)for(const field of ['title','map','max','teams','direct','kind','duration','listed'])permitted.add(field)
+ for(const key of q.keys())if(!permitted.delete(key))return 'field'
+ if(!/^[01]$/.test(q.get('create'))||!/^(0|[1-9]\d?)$/.test(q.get('hero')))return 'selection'
+ const cap=formCount[Number(q.get('hero'))],list=q.get('forms')??'0',start=q.get('equipped')??'0'
+ if(!cap||!/^0(,[1-6]){0,6}$/.test(list))return 'forms'
+ const ids=list.split(',')
+ if(!ids.includes(start)||ids.some((n,i)=>+n>=cap||(i&&+n<=+ids[i-1])))return 'forms'
+ if(host){
+  if(q.get('duration')!=='0'||!/^([0-9]|10)$/.test(q.get('map'))||!/^(0|[2-9]|[12]\d|30)$/.test(q.get('max')))return 'rules'
+  if(!['ko','free','giant'].includes(q.get('kind')??'free'))return 'mode'
+  for(const k of ['direct','teams','listed'])if(!/^[01]$/.test(q.get(k)??'0'))return 'flags'
+ }
+}
+function valid29(data){
+ if(typeof data!=='string'||!/^(0|[1-9]\d{0,7})$/.test(data))return false
+ const n=Number(data),held=n&8191,pressed=n>>>13
+ return n<2**26&&!(held&4096)&&!(pressed&~held)
+}
 export class Lobby {
  constructor(open=false,publish=()=>{},modern=false){this.modern=modern;this.publish=publish;this.open=open;this.members=[];this.live=false}
  send(p,obj){if(!p.out)try{p.socket.send(JSON.stringify(obj))}catch{}}
@@ -119,6 +151,7 @@ export class Lobby {
   this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live}))
  }
  end(){
+  clearTimeout(this.wake29);this.wake29=null
   clearTimeout(this.timer)
   clearTimeout(this.auto);this.auto=null
   if(!this.live&&this.rules?.listed)this.publish(null)
@@ -136,7 +169,24 @@ export class Lobby {
   if(this.members.every(m=>m.out))return this.end()
   this.flush()
  }
+ dispatch29(){
+  if(!this.live||this.wake29)return
+  const active=this.members.filter(p=>!p.out)
+  if(!active.length||(!active.every(p=>p.queue.length)&&!active.some(p=>p.queue.length>=4)))return
+  const now=Date.now()
+  let delay=this.next29-now
+  for(const p of active)if(!p.queue.length)delay=Math.max(delay,p.last+110-now)
+  if(delay>0){
+   this.wake29=setTimeout(()=>{this.wake29=null;this.dispatch29()},delay)
+   return
+  }
+  this.next29=Math.max(now-40,this.next29)+40
+  const wire=JSON.stringify(this.members.map(p=>p.out?-1:(p.queue.shift()??0)))
+  for(const p of active)try{p.socket.send(wire)}catch{}
+  if(active.some(p=>p.queue.length))this.dispatch29()
+ }
  flush(){
+  if(this.guard29)return this.dispatch29()
   while(this.live&&(this.members.every(p=>p.out||p.queue.length)||(this.modern&&this.members.some(p=>!p.out&&p.queue.length>=4)))){
    const packet=this.members.map(p=>p.out?-1:(p.queue.shift()??0))
    const wire=JSON.stringify(packet)
@@ -146,7 +196,7 @@ export class Lobby {
  begin(){
   if(this.live||this.members.length<2)return
   clearTimeout(this.auto);this.auto=null
-     clearTimeout(this.timer);this.live=true;this.start=Date.now()
+     clearTimeout(this.timer);this.live=true;this.start=Date.now();this.next29=this.start
      for(const m of this.members)m.last=this.start
      if(this.rules.duration)this.timer=setTimeout(()=>this.end(),(this.rules.duration+65)*1000)
      this.refresh()
@@ -168,7 +218,7 @@ export class Lobby {
    if(this.members.length)return socket.close(4002,'busy')
    const map=+q.get('map'),max=+q.get('max'),duration=+q.get('duration')
    if(!(this.modern?Number.isInteger(max)&&(max===0||max>=2&&max<=30):this.open?max===0:[2,3,4].includes(max))||!(this.open&&q.get('duration')==='0'||[60,90,120,180].includes(duration))||!Number.isInteger(map)||map<0||map>10)return socket.close(4004,'rules')
-   this.rules={listed:this.open&&!duration&&q.get('listed')==='1',title:clean(q.get('title'),24)||'Arena',map,max,duration}
+   this.rules={...(this.guard29?{guard29:1}:{}),listed:this.open&&!duration&&q.get('listed')==='1',title:clean(q.get('title'),24)||'Arena',map,max,duration}
    if(this.modern){
     this.secret=pass
     Object.assign(this.rules,{locked:!!pass,kind:['free','giant','ko'].includes(q.get('kind'))?q.get('kind'):'free',direct:q.get('direct')==='1',teams:q.get('teams')==='1',region:q.get('region')==='US'?'US':'BR'})
@@ -192,6 +242,20 @@ export class Lobby {
   socket.addEventListener('error',()=>this.leave(p))
   socket.addEventListener('message',({data})=>{
    if(!this.members.includes(p)||p.out)return
+   if(this.guard29){
+    const now=Date.now()
+    p.credit=Math.min(24,(p.credit??24)+Math.max(0,now-(p.creditAt??now))*.03)
+    p.creditAt=now
+    if(p.credit<1){
+     if((p.excess=(p.excess||0)+1)>16){this.leave(p);reject29(socket,'flood')}
+     return
+    }
+    p.credit--
+    if(p.credit>12)p.excess=0
+    if(data!=='ping'&&data!=='start'&&!valid29(data)){
+     this.leave(p);reject29(socket,'packet');return
+    }
+   }
    if(data==='ping'&&!this.rules.duration){
     if(!this.live&&(!p.ping||Date.now()-p.ping>10000)){p.ping=Date.now();if(host)this.announce();socket.send('pong')}
     return
@@ -203,6 +267,18 @@ export class Lobby {
     return
    }
    if(data==='start')return
+   if(this.guard29){
+    const now=Date.now()
+    for(const m of this.members)if(!m.out&&m!==p&&now-m.last>12000){
+     this.leave(m);try{m.socket.close(4005,'timeout')}catch{}
+    }
+    p.last=now
+    if(p.queue.length>=6){
+     if(!p.noted){p.noted=true;console.warn('room_guard: input queue capped')}
+     return
+    }
+    p.queue.push(Number(data));this.flush();return
+   }
    if(typeof data!=='string'||!/^\d{1,8}$/.test(data)||Number(data)>=2**26||!this.open&&p.queue.length>=64||++p.frames>32+(Date.now()-this.start)/35){
     if(!this.open)return this.end()
     this.leave(p);return socket.close(4004,'input')
