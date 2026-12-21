@@ -170,17 +170,24 @@ export class Lobby {
   this.flush()
  }
  dispatch29(){
-  if(!this.live||this.wake29)return
-  const active=this.members.filter(p=>!p.out)
-  if(!active.length||(!active.every(p=>p.queue.length)&&!active.some(p=>p.queue.length>=4)))return
-  const now=Date.now()
-  let delay=this.next29-now
-  for(const p of active)if(!p.queue.length)delay=Math.max(delay,p.last+110-now)
-  if(delay>0){
-   this.wake29=setTimeout(()=>{this.wake29=null;this.dispatch29()},delay)
+  if(!this.live)return
+  const now=Date.now(),active=this.members.filter(p=>!p.out)
+  if(!active.some(p=>p.queue.length))return
+  // A short grace period for late peers, never a wait for a full queue.
+  const complete=active.every(p=>p.queue.length)
+  if(!this.grace29)this.grace29=now+14
+  const due=Math.max(this.next29,complete?now:this.grace29)
+  if(this.wake29){
+   if(this.due29<=due)return
+   clearTimeout(this.wake29);this.wake29=null
+  }
+  if(due>now){
+   this.due29=due
+   this.wake29=setTimeout(()=>{this.wake29=null;this.dispatch29()},due-now)
    return
   }
-  this.next29=Math.max(now-40,this.next29)+40
+  this.grace29=0
+  this.next29=Math.max(now-8,this.next29)+40
   const wire=JSON.stringify(this.members.map(p=>p.out?-1:(p.queue.shift()??0)))
   for(const p of active)try{p.socket.send(wire)}catch{}
   if(active.some(p=>p.queue.length))this.dispatch29()
@@ -218,7 +225,7 @@ export class Lobby {
    if(this.members.length)return socket.close(4002,'busy')
    const map=+q.get('map'),max=+q.get('max'),duration=+q.get('duration')
    if(!(this.modern?Number.isInteger(max)&&(max===0||max>=2&&max<=30):this.open?max===0:[2,3,4].includes(max))||!(this.open&&q.get('duration')==='0'||[60,90,120,180].includes(duration))||!Number.isInteger(map)||map<0||map>10)return socket.close(4004,'rules')
-   this.rules={...(this.guard29?{guard29:1}:{}),listed:this.open&&!duration&&q.get('listed')==='1',title:clean(q.get('title'),24)||'Arena',map,max,duration}
+   this.rules={...(this.guard29?{guard29:1,smooth23:1}:{}),listed:this.open&&!duration&&q.get('listed')==='1',title:clean(q.get('title'),24)||'Arena',map,max,duration}
    if(this.modern){
     this.secret=pass
     Object.assign(this.rules,{locked:!!pass,kind:['free','giant','ko'].includes(q.get('kind'))?q.get('kind'):'free',direct:q.get('direct')==='1',teams:q.get('teams')==='1',region:q.get('region')==='US'?'US':'BR'})
@@ -273,11 +280,13 @@ export class Lobby {
      this.leave(m);try{m.socket.close(4005,'timeout')}catch{}
     }
     p.last=now
-    if(p.queue.length>=6){
-     if(!p.noted){p.noted=true;console.warn('room_guard: input queue capped')}
-     return
-    }
-    p.queue.push(Number(data));this.flush();return
+    const bits=Number(data)
+    if(p.queue.length>=2){
+     // Keep fresh movement and retain short presses from the replaced packet.
+     const taps=p.queue[1]>>>13
+     p.queue[1]=bits|taps|(taps<<13)
+    }else p.queue.push(bits)
+    this.flush();return
    }
    if(typeof data!=='string'||!/^\d{1,8}$/.test(data)||Number(data)>=2**26||!this.open&&p.queue.length>=64||++p.frames>32+(Date.now()-this.start)/35){
     if(!this.open)return this.end()
