@@ -2,6 +2,8 @@
 export default {
  async fetch(req,env){
   const u=new URL(req.url)
+  if(u.pathname==='/list/30'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index30')).fetch(req)
+  if(/^\/v30\/[A-F0-9]{10}$/.test(u.pathname)&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName(u.pathname),{locationHint:u.searchParams.get('region')==='US'?'enam':'sam'}).fetch(req)
   if(u.pathname==='/list/29'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index29')).fetch(req)
   if(/^\/v29\/[A-F0-9]{10}$/.test(u.pathname)&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName(u.pathname),{locationHint:u.searchParams.get('region')==='US'?'enam':'sam'}).fetch(req)
   if(u.pathname==='/list/28'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index28')).fetch(req)
@@ -25,7 +27,7 @@ export class Duel{
  constructor(ctx,env){this.players=[];this.ctx=ctx;this.env=env;this.index=new Map()}
  publish(code,entry){
   const rooms=this.env.ROOMS
-  this.directory??=rooms.get(rooms.idFromName(this.v29?'index29':this.v28?'index28':this.modern?'index27':'index264'))
+  this.directory??=rooms.get(rooms.idFromName(this.continuous?'index30':this.v29?'index29':this.v28?'index28':this.modern?'index27':'index264'))
   this.ctx.waitUntil(this.directory.fetch('https://internal/record',{method:'POST',body:JSON.stringify({code,entry})}).catch(()=>{this.directory=null}))
  }
  async fetch(req){
@@ -38,15 +40,16 @@ export class Duel{
   }
   const [client,socket]=Object.values(new WebSocketPair())
   socket.accept()
-  if(path==='/list/264'||path==='/list/27'||path==='/list/28'||path==='/list/29'){
+  if(path==='/list/264'||path==='/list/27'||path==='/list/28'||path==='/list/30'||path==='/list/29'){
    for(const [key,r] of this.index)if(Date.now()-r.at>70000)this.index.delete(key)
    socket.send(JSON.stringify([...this.index.values()].reverse().map(({at,...entry})=>entry)))
    socket.close(1000,'done')
    return new Response(null,{status:101,webSocket:client})
   }
   const q=new URL(req.url).searchParams
-  if(path.startsWith('/v27/')||path.startsWith('/v28/')||path.startsWith('/v29/')){
-   this.v29=path.startsWith('/v29/')
+  if(path.startsWith('/v27/')||path.startsWith('/v28/')||path.startsWith('/v30/')||path.startsWith('/v29/')){
+   this.continuous=path.startsWith("/v30/")
+   this.v29=this.continuous||path.startsWith('/v29/')
    this.v28=path.startsWith('/v28/')
    this.modern=true
    this.lobby??=new Lobby(true,entry=>this.publish(path.slice(-10),entry),true)
@@ -54,6 +57,7 @@ export class Duel{
     const why=check29(q)
     if(why){reject29(socket,why);return new Response(null,{status:101,webSocket:client})}
     this.lobby.guard29=true
+    this.lobby.continuous=this.continuous
    }
    this.lobby.auth(socket,q)
    return new Response(null,{status:101,webSocket:client})
@@ -136,6 +140,7 @@ export class Lobby {
  announce(){
   if(!this.rules?.listed)return
   const {title,map}=this.rules
+  if(this.continuous){this.listedAt=Date.now();this.publish({...this.rules,count:this.members.filter(p=>!p.out).length});return}
   this.publish(!this.live&&this.members.length?{...this.rules,count:this.members.length}:null)
  }
  refresh(){
@@ -147,14 +152,14 @@ export class Lobby {
    }
   }
   this.announce()
-  const users=this.members.map(({name,hero,forms,equipped})=>({name,hero,forms,equipped}))
+  const users=this.members.map(({name,hero,forms,equipped,out})=>({name,hero,forms,equipped,out}))
   this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live}))
  }
  end(){
   clearTimeout(this.wake29);this.wake29=null
   clearTimeout(this.timer)
   clearTimeout(this.auto);this.auto=null
-  if(!this.live&&this.rules?.listed)this.publish(null)
+  if((this.continuous||!this.live)&&this.rules?.listed)this.publish(null)
   this.live=false
   for(const p of this.members.splice(0))try{p.socket.close(1000,'end')}catch{}
  }
@@ -167,6 +172,7 @@ export class Lobby {
   }
   p.out=true
   if(this.members.every(m=>m.out))return this.end()
+  if(this.continuous)this.announce()
   this.flush()
  }
  dispatch29(){
@@ -201,7 +207,7 @@ export class Lobby {
   }
  }
  begin(){
-  if(this.live||this.members.length<2)return
+  if(this.live||this.members.length<(this.continuous?1:2))return
   clearTimeout(this.auto);this.auto=null
      clearTimeout(this.timer);this.live=true;this.start=Date.now();this.next29=this.start
      for(const m of this.members)m.last=this.start
@@ -234,8 +240,8 @@ export class Lobby {
   }else{
    if(!this.members.length)return socket.close(4001,'missing')
    if(this.modern&&this.secret!==pass)return socket.close(4006,'password')
-   if(this.live)return socket.close(4003,'started')
-   if(this.rules.max&&this.members.length>=this.rules.max)return socket.close(4002,'full')
+   if(this.live&&!this.continuous)return socket.close(4003,'started')
+   if(this.rules.max&&this.members.filter(m=>!m.out).length>=this.rules.max)return socket.close(4002,'full')
   }
   const p={socket,hero,name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
   if(this.modern){
@@ -244,7 +250,14 @@ export class Lobby {
    const start=Number(q.get('equipped'))
    p.equipped=p.forms.includes(start)?start:0
   }
-  this.members.push(p)
+  if(this.continuous){
+   this.rules.direct=true
+   this.rules.duration=0
+   p.last=Date.now()
+   const free=this.members.findIndex(m=>m.out)
+   if(free>=0)this.members[free]=p
+   else this.members.push(p)
+  }else this.members.push(p)
   socket.addEventListener('close',()=>this.leave(p))
   socket.addEventListener('error',()=>this.leave(p))
   socket.addEventListener('message',({data})=>{
@@ -279,6 +292,7 @@ export class Lobby {
     for(const m of this.members)if(!m.out&&m!==p&&now-m.last>12000){
      this.leave(m);try{m.socket.close(4005,'timeout')}catch{}
     }
+    if(this.continuous&&now-this.listedAt>20000)this.announce()
     p.last=now
     const bits=Number(data)
     if(p.queue.length>=2){
@@ -305,6 +319,7 @@ export class Lobby {
    }
    p.last=Date.now();p.queue.push(Number(data));this.flush()
   })
+  if(this.continuous&&!this.live)return this.begin()
   this.refresh()
  }
 }
