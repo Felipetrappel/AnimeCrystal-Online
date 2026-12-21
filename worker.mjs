@@ -1,7 +1,79 @@
 // One active room per random invite. No account data or game saves.
+// --- Server-side gift-code redemption (/redeem) -----------------------------------
+// Mirrors the client's own check in codes11.js, but enforces "one use per code,
+// ever" in KV instead of trusting each device's own localStorage. The AC8.* /
+// ECDSA path is unchanged and safe to keep public (that's what a public key is
+// for). The 7-char HMAC path reuses the SAME secret already shipped inside the
+// client bundle (release26) — that secret is not actually secret (anyone who
+// reads the client JS can derive it), so this endpoint closes the "redeem the
+// same code from ten devices" hole but NOT the "mint my own code offline" hole.
+// Closing that one requires the code generator (Gerador V9/V10) to switch to a
+// brand-new secret that is only ever put in this Worker (as env.CODE_SECRET,
+// a Worker secret) and never shipped to any client again.
+const giftTypes11=['dimas','dimasAzuis','dimasVermelhos','dimasAmarelos','personagem','vip','xp','retrato']
+const types13=['dimas','dimasAzuis','dimasVermelhos','dimasAmarelos','vip','xp']
+const space13=36**7
+const bytes12=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+const legacyHmacKey12='CkKuxW/J7Ka4ZBMnxRq0ceh1kr4fVa4024074W4vH5o=' // compromised; see note above
+const ac8PublicKey12='MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtYAEnf4YzDnie+qpA7MNKEmzRZEp8UKL6RQQCtH3mkbwohb2Qr2qzbm95ShS1VdP0s4j7keDxXfipWJtO4MjpA=='
+let hmacKey13,ecdsaKey12
+async function tag13(id,secretB64){
+ hmacKey13??=crypto.subtle.importKey('raw',bytes12(secretB64),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+ const data=new DataView(new ArrayBuffer(4));data.setUint32(0,id)
+ return new DataView(await crypto.subtle.sign('HMAC',await hmacKey13,data.buffer)).getUint16(0)&8191
+}
+async function short13(code,secretB64){
+ let x=(parseInt(code,36)+space13-18401129)%space13,n=0
+ for(let k=72512290817;k;k=Math.floor(k/2)){if(k%2)n=(n+x)%space13;x=(x+x)%space13}
+ let id=Math.floor(n/8192)
+ if(id>=7027200||await tag13(id,secretB64)!==n%8192)return null
+ let tipo,valor
+ if(id>=6720000){
+  const k=Math.floor((id-6720000)/4096)
+  tipo=k<70?'personagem':'retrato';valor=k<70?k:k-70+59
+ }else{
+  let j=id<1536000?Math.floor(id/256):Math.floor((id-1536000)/16)
+  tipo=types13[j%6]
+  const idx=Math.floor(j/6)
+  valor=id<1536000?idx+1:(1000+(idx+1)%9000)*10**Math.floor((idx+1)/9000)
+ }
+ return {tipo,valor}
+}
+async function verifyAC8(raw){
+ if(!/^AC8[.][a-zA-Z0-9_-]{104}$/.test(raw))return null
+ let data=bytes12(raw.slice(4).replaceAll('-','+').replaceAll('_','/'))
+ let body=data.slice(0,14),sig=data.slice(14)
+ ecdsaKey12??=crypto.subtle.importKey('spki',bytes12(ac8PublicKey12),{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
+ if(body[0]!==8||!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},await ecdsaKey12,sig,body))return null
+ return {tipo:giftTypes11[body[1]],valor:new DataView(body.buffer).getUint32(2)}
+}
+function validGift(t,v){
+ if(!giftTypes11.includes(t)||!Number.isSafeInteger(v))return false
+ if(t==='personagem')return v>=0&&v<70
+ if(t==='retrato')return v>=59&&v<=63
+ return v>=1&&v<=1000000000
+}
+async function redeem(req,env){
+ if(req.method!=='POST')return new Response('Method not allowed',{status:405})
+ let body
+ try{body=await req.json()}catch{return Response.json({error:'invalid'},{status:400})}
+ const raw=String(body?.code||'').normalize('NFKC').replace(/[\s\u00ad\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g,'')
+ const code=raw.toUpperCase()
+ if(!code)return Response.json({error:'empty'},{status:400})
+ if(await env.CODES.get('used:'+code))return Response.json({error:'used'},{status:409})
+ let gift=null
+ if(code==='CRYSTAL')gift={tipo:'dimasAmarelos',valor:500}
+ else if(raw.startsWith('AC8.'))gift=await verifyAC8(raw)
+ else if(/^[A-Z0-9]{7}$/.test(code)&&/[A-Z]/.test(code)&&/[0-9]/.test(code))gift=await short13(code,legacyHmacKey12)
+ if(!gift||!validGift(gift.tipo,gift.valor))return Response.json({error:'invalid'},{status:400})
+ await env.CODES.put('used:'+code,JSON.stringify({...gift,at:Date.now()}))
+ return Response.json(gift)
+}
+// -----------------------------------------------------------------------------------
 export default {
  async fetch(req,env){
   const u=new URL(req.url)
+  if(u.pathname==='/redeem')return redeem(req,env)
   if(u.pathname==='/list/29'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index29')).fetch(req)
   if(/^\/v29\/[A-F0-9]{10}$/.test(u.pathname)&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName(u.pathname),{locationHint:u.searchParams.get('region')==='US'?'enam':'sam'}).fetch(req)
   if(u.pathname==='/list/28'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index28')).fetch(req)
@@ -81,6 +153,9 @@ export class Duel{
    if(!this.players.includes(p))return
    const n=e.data
    if(this.players.length!==2||typeof n!=='string'||!/^\d{1,8}$/.test(n)||Number(n)>=2**26||p.queue.length>=32||++p.frames>32+(Date.now()-this.start)/35)return stop()
+   // Keep the match alive as long as input keeps arriving; only a stall closes it.
+   clearTimeout(this.timer)
+   this.timer=setTimeout(stop,150000)
    p.queue.push(Number(n))
    const [a,b]=this.players
    if(a.queue.length&&b.queue.length){
