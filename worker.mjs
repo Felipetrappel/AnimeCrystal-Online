@@ -34,7 +34,7 @@ export default {
  }
 }
 export class Duel{
- constructor(ctx,env){this.players=[];this.ctx=ctx;this.env=env;this.index=new Map()}
+ constructor(ctx,env){this.players=[];this.ctx=ctx;this.env=env;this.index=new Map();this.writes12=0}
  publish(code,entry){
   const rooms=this.env.ROOMS
   this.directory??=rooms.get(rooms.idFromName(this.pixel31?'index31':this.continuous?'index30':this.v29?'index29':this.v28?'index28':this.modern?'index27':'index264'))
@@ -47,6 +47,18 @@ export class Duel{
    const {code,entry}=await req.json()
    if(entry)this.index.set(code,{...entry,code,at:Date.now()})
    else this.index.delete(code)
+   // Without this, a region that rarely calls '/list/*' (e.g. most people
+   // already in a room, or a quiet off-peak hour) would hold every room
+   // ever recorded in memory for the lifetime of this Durable Object
+   // instance, including rooms whose client crashed/closed without ever
+   // sending the matching delete record. Pruning here too bounds memory
+   // to "rooms recorded in the last ~70s" regardless of '/list' traffic.
+   // Amortized: only sweeps once every 64 writes, so normal churn still
+   // pays a Map.set/delete, not a full scan, on every single call.
+   if(++this.writes12%64===0){
+    const stale=Date.now()-70000
+    for(const [key,r] of this.index)if(r.at<stale)this.index.delete(key)
+   }
    return new Response(null,{status:204})
   }
   const [client,socket]=Object.values(new WebSocketPair())
