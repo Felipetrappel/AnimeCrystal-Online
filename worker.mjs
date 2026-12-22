@@ -1,20 +1,35 @@
 // One active room per random invite. No account data or game saves.
-// --- Server-side gift-code redemption (/redeem) -----------------------------------
-// Mirrors the client's own check in codes11.js, but enforces "one use per code,
-// ever" in KV instead of trusting each device's own localStorage. The AC8.* /
-// ECDSA path is unchanged and safe to keep public (that's what a public key is
-// for). The 7-char HMAC path reuses the SAME secret already shipped inside the
-// client bundle (release26) — that secret is not actually secret (anyone who
-// reads the client JS can derive it), so this endpoint closes the "redeem the
-// same code from ten devices" hole but NOT the "mint my own code offline" hole.
-// Closing that one requires the code generator (Gerador V9/V10) to switch to a
-// brand-new secret that is only ever put in this Worker (as env.CODE_SECRET,
-// a Worker secret) and never shipped to any client again.
+// --- Server-side gift-code redemption (/redeem, /admin/codes/create) --------------
+// Replaces the previous KV-based version (plain get-then-put, which is not
+// atomic: two simultaneous redemptions of the same code could both pass the
+// "already used?" check before either one recorded it). Each code now maps to
+// exactly one CodeLedger Durable Object instance (env.CODE_LEDGER.idFromName
+// (code)), and every read-modify-write against it runs inside
+// ctx.storage.transaction(), which is the platform's documented atomic
+// primitive for exactly this pattern — so two concurrent redemption attempts
+// for the same code are always serialized, never racy, regardless of how
+// many requests hit the Worker at once. See the CodeLedger class below.
+//
+// AC8.* (ECDSA, public-key verified) and the legacy 7-char HMAC codes are
+// still accepted here for backward compatibility with codes already printed
+// and handed out under the old scheme — nothing already distributed stops
+// working. The 7-char HMAC path's secret is the SAME one already shipped
+// inside the client bundle (release26), so it was never actually secret:
+// this endpoint closes the "redeem the same code on ten devices" hole, but
+// NOT "mint a brand-new valid code offline", since anyone can still run the
+// same math the client does. Closing that fully means the code generator
+// (Gerador V9/V10) stops computing codes itself and instead calls the new
+// POST /admin/codes/create below, authenticated with a Worker secret
+// (env.ADMIN_KEY) that is never shipped to any client. New codes minted that
+// way are opaque random strings with no formula at all — knowing one tells
+// you nothing about any other — and their reward, use limit, per-player
+// limit and expiry live only in the CodeLedger for that code. See the PR
+// description / technical report for the generator-side migration plan.
 const giftTypes11=['dimas','dimasAzuis','dimasVermelhos','dimasAmarelos','personagem','vip','xp','retrato']
 const types13=['dimas','dimasAzuis','dimasVermelhos','dimasAmarelos','vip','xp']
 const space13=36**7
 const bytes12=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
-const legacyHmacKey12='CkKuxW/J7Ka4ZBMnxRq0ceh1kr4fVa4024074W4vH5o=' // compromised; see note above
+const legacyHmacKey12='CkKuxW/J7Ka4ZBMnxRq0ceh1kr4fVa4024074W4vH5o=' // not actually secret; see note above
 const ac8PublicKey12='MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtYAEnf4YzDnie+qpA7MNKEmzRZEp8UKL6RQQCtH3mkbwohb2Qr2qzbm95ShS1VdP0s4j7keDxXfipWJtO4MjpA=='
 let hmacKey13,ecdsaKey12
 async function tag13(id,secretB64){
@@ -53,27 +68,72 @@ function validGift(t,v){
  if(t==='retrato')return v>=59&&v<=63
  return v>=1&&v<=1000000000
 }
+// A per-install id the client generates once and sends with every /redeem
+// call (see the codes11.js draft) — not an account, just a dedup key so
+// "once per player" limits (CRYSTAL, see redeem() below) work without one.
+function validPlayer(p){return typeof p==='string'&&/^[A-Za-z0-9_-]{8,64}$/.test(p)}
+function randomCode(len=10){
+ const alphabet='23456789ABCDEFGHJKLMNPQRSTUVWXYZ' // no 0/O/1/I: unambiguous when read off a screen
+ const bytes=crypto.getRandomValues(new Uint8Array(len))
+ return Array.from(bytes,b=>alphabet[b%alphabet.length]).join('')
+}
 async function redeem(req,env){
  if(req.method!=='POST')return new Response('Method not allowed',{status:405})
  let body
  try{body=await req.json()}catch{return Response.json({error:'invalid'},{status:400})}
  const raw=String(body?.code||'').normalize('NFKC').replace(/[\s\u00ad\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g,'')
  const code=raw.toUpperCase()
+ const player=String(body?.player||'')
  if(!code)return Response.json({error:'empty'},{status:400})
- if(await env.CODES.get('used:'+code))return Response.json({error:'used'},{status:409})
- let gift=null
- if(code==='CRYSTAL')gift={tipo:'dimasAmarelos',valor:500}
- else if(raw.startsWith('AC8.'))gift=await verifyAC8(raw)
- else if(/^[A-Z0-9]{7}$/.test(code)&&/[A-Z]/.test(code)&&/[0-9]/.test(code))gift=await short13(code,legacyHmacKey12)
- if(!gift||!validGift(gift.tipo,gift.valor))return Response.json({error:'invalid'},{status:400})
- await env.CODES.put('used:'+code,JSON.stringify({...gift,at:Date.now()}))
- return Response.json(gift)
+ if(!validPlayer(player))return Response.json({error:'player'},{status:400})
+ let meta=null
+ // CRYSTAL: unlimited uses account-wide, but only once per player — enforced
+ // by perPlayerLimit below, not by a single global "used" flag like before.
+ if(code==='CRYSTAL')meta={tipo:'dimasAmarelos',valor:500,quantity:1,maxUses:null,perPlayerLimit:1,expiresAt:null}
+ else if(raw.startsWith('AC8.')){
+  const gift=await verifyAC8(raw)
+  if(gift)meta={...gift,quantity:1,maxUses:1,perPlayerLimit:1,expiresAt:null}
+ }else if(/^[A-Z0-9]{7}$/.test(code)&&/[A-Z]/.test(code)&&/[0-9]/.test(code)){
+  const gift=await short13(code,legacyHmacKey12)
+  if(gift)meta={...gift,quantity:1,maxUses:1,perPlayerLimit:1,expiresAt:null}
+ }
+ // No meta and not CRYSTAL/AC8/legacy-shaped: this may still be a code minted
+ // through /admin/codes/create (an opaque random string with no formula to
+ // verify here) — its config already lives in the ledger from creation time,
+ // so claim() below is allowed to proceed without meta in that case.
+ if(meta&&!validGift(meta.tipo,meta.valor))return Response.json({error:'invalid'},{status:400})
+ const id=env.CODE_LEDGER.idFromName(code)
+ const res=await env.CODE_LEDGER.get(id).fetch('https://internal/claim',{method:'POST',body:JSON.stringify({player,meta})})
+ return new Response(res.body,{status:res.status,headers:res.headers})
+}
+async function createCode(req,env){
+ if(req.method!=='POST')return new Response('Method not allowed',{status:405})
+ if(!env.ADMIN_KEY||req.headers.get('x-admin-key')!==env.ADMIN_KEY)return new Response('Forbidden',{status:403})
+ let body
+ try{body=await req.json()}catch{return Response.json({error:'invalid'},{status:400})}
+ const {tipo,valor,quantity=1,maxUses=1,perPlayerLimit=1,expiresAt=null}=body||{}
+ if(!validGift(tipo,valor))return Response.json({error:'invalid gift'},{status:400})
+ if(!Number.isInteger(quantity)||quantity<1)return Response.json({error:'invalid quantity'},{status:400})
+ if(maxUses!==null&&(!Number.isInteger(maxUses)||maxUses<1))return Response.json({error:'invalid maxUses'},{status:400})
+ if(!Number.isInteger(perPlayerLimit)||perPlayerLimit<1)return Response.json({error:'invalid perPlayerLimit'},{status:400})
+ if(expiresAt!==null&&(!Number.isInteger(expiresAt)||expiresAt<Date.now()))return Response.json({error:'invalid expiresAt'},{status:400})
+ const explicit=typeof body.code==='string'&&body.code?body.code.toUpperCase():null
+ if(explicit&&!/^[A-Z0-9]{4,24}$/.test(explicit))return Response.json({error:'invalid code'},{status:400})
+ for(let attempt=0;attempt<5;attempt++){
+  const candidate=explicit||randomCode()
+  const id=env.CODE_LEDGER.idFromName(candidate)
+  const res=await env.CODE_LEDGER.get(id).fetch('https://internal/create',{method:'POST',body:JSON.stringify({tipo,valor,quantity,maxUses,perPlayerLimit,expiresAt})})
+  if(res.status===409){if(explicit)return Response.json({error:'exists'},{status:409});continue} // random collision, retry
+  return Response.json({code:candidate})
+ }
+ return Response.json({error:'exhausted'},{status:500})
 }
 // -----------------------------------------------------------------------------------
 export default {
  async fetch(req,env){
   const u=new URL(req.url)
   if(u.pathname==='/redeem')return redeem(req,env)
+  if(u.pathname==='/admin/codes/create')return createCode(req,env)
   if(u.pathname==='/list/29'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index29')).fetch(req)
   if(/^\/v29\/[A-F0-9]{10}$/.test(u.pathname)&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName(u.pathname),{locationHint:u.searchParams.get('region')==='US'?'enam':'sam'}).fetch(req)
   if(u.pathname==='/list/28'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index28')).fetch(req)
@@ -171,17 +231,91 @@ export class Duel{
  }
 }
 
+// One Durable Object instance per gift code (env.CODE_LEDGER.idFromName(code)).
+// Every redemption attempt for a given code is handled by that single
+// instance, and the read-modify-write around its counters runs inside
+// ctx.storage.transaction(), which Durable Objects guarantee is applied
+// atomically — two "simultaneous" /claim calls for the same code are always
+// serialized by the platform, never interleaved, so one of them always sees
+// the other's update before deciding whether the code is still redeemable.
+// This is what actually prevents the double-redemption race that a plain
+// KV get-then-put could not.
+export class CodeLedger{
+ constructor(ctx,env){this.ctx=ctx;this.env=env}
+ async fetch(req){
+  let body={}
+  try{body=await req.json()}catch{}
+  const path=new URL(req.url).pathname
+  const result=path==='/create'?await this.create(body)
+   :path==='/claim'?await this.claim(body)
+   :{error:'route',status:404}
+  const {status=200,...rest}=result
+  return Response.json(rest,{status})
+ }
+ // Explicit creation (POST /admin/codes/create): the full config — reward,
+ // how many times it may be used in total, how many times per player, and
+ // an optional expiry — is fixed at creation time and never changes after.
+ create({tipo,valor,quantity,maxUses,perPlayerLimit,expiresAt}){
+  return this.ctx.storage.transaction(async txn=>{
+   if(await txn.get('meta'))return {error:'exists',status:409}
+   await txn.put('meta',{tipo,valor,quantity,maxUses,perPlayerLimit,expiresAt})
+   await txn.put('usedCount',0)
+   return {ok:true}
+  })
+ }
+ // Redemption (POST /redeem, relayed here by the Worker). For a code this
+ // ledger has never seen before, `meta` (computed by the Worker from the
+ // code's own crypto — AC8/legacy HMAC/CRYSTAL) seeds its config exactly
+ // once; after that the stored config is authoritative and `meta` is
+ // ignored, so nothing a caller sends after the fact can change a code's
+ // own limits.
+ claim({player,meta}){
+  return this.ctx.storage.transaction(async txn=>{
+   let rec=await txn.get('meta')
+   if(!rec){
+    if(!meta)return {error:'unknown',status:400}
+    rec={quantity:1,maxUses:1,perPlayerLimit:1,expiresAt:null,...meta}
+    await txn.put('meta',rec)
+    await txn.put('usedCount',0)
+   }
+   if(rec.expiresAt!=null&&Date.now()>rec.expiresAt)return {error:'expired',status:410}
+   const used=(await txn.get('usedCount'))||0
+   if(rec.maxUses!=null&&used>=rec.maxUses)return {error:'used',status:409}
+   const mineKey='player:'+player
+   const mine=(await txn.get(mineKey))||0
+   const limit=rec.perPlayerLimit??1
+   if(mine>=limit)return {error:'used',status:409}
+   await txn.put('usedCount',used+1)
+   await txn.put(mineKey,mine+1)
+   return {tipo:rec.tipo,valor:rec.valor,quantity:rec.quantity??1}
+  })
+ }
+}
+
 // Private rooms, isolated from the original X1 protocol.
 const clean=(s,n)=>String(s||'').normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu,'').trim().slice(0,n)
 export class Lobby {
  constructor(open=false,publish=()=>{},modern=false){this.modern=modern;this.publish=publish;this.open=open;this.members=[];this.live=false}
  send(p,obj){if(!p.out)try{p.socket.send(JSON.stringify(obj))}catch{}}
+ // Same fix as Duel.join(): the pre-match wait timer used to be armed once,
+ // at room creation, and never renewed. A room with people actively joining,
+ // picking fighters or waiting on a slow host to press "start" could still
+ // hit that one-shot 5-minute cutoff and get killed mid-setup. Now every
+ // refresh() (join/leave/ping/host announce) renews it, so only a truly
+ // abandoned room (no activity for 5 minutes) times out. No-op once live,
+ // since begin() takes over with a timer sized to the match itself.
+ armWait(){
+  if(this.live||!this.rules?.duration)return
+  clearTimeout(this.timer)
+  this.timer=setTimeout(()=>this.end(),300000)
+ }
  announce(){
   if(!this.rules?.listed)return
   const {title,map}=this.rules
   this.publish(!this.live&&this.members.length?{...this.rules,count:this.members.length}:null)
  }
  refresh(){
+  this.armWait()
   if(this.modern&&this.rules.direct&&!this.live){
    if(this.members.length<2){clearTimeout(this.auto);this.auto=null;this.rules.countdown=false}
    else if(!this.auto){
@@ -248,7 +382,7 @@ export class Lobby {
     this.secret=pass
     Object.assign(this.rules,{locked:!!pass,kind:['free','giant','ko'].includes(q.get('kind'))?q.get('kind'):'free',direct:q.get('direct')==='1',teams:q.get('teams')==='1',region:q.get('region')==='US'?'US':'BR'})
    }
-   if(duration)this.timer=setTimeout(()=>this.end(),300000)
+   this.armWait()
   }else{
    if(!this.members.length)return socket.close(4001,'missing')
    if(this.modern&&this.secret!==pass)return socket.close(4006,'password')

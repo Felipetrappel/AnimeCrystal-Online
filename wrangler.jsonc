@@ -3,7 +3,12 @@
  "main":"worker.mjs",
  "compatibility_date":"2025-06-01",
  "workers_dev":true,
- "durable_objects":{"bindings":[{"name":"ROOMS","class_name":"Duel"}]},
- "migrations":[{"tag":"v1","new_sqlite_classes":["Duel"]}],
- "kv_namespaces":[{"binding":"CODES","id":"cfde6e1b41ee4657a67b6a6a8f7063c1"}]
+ // ROOMS/Duel: match rooms and the modern Lobby (see worker.mjs).
+ // CODE_LEDGER/CodeLedger: one instance per gift code, for atomic redemption.
+ // CODE_LEDGER needs no KV: the earlier "animecrystal-online-CODES" KV
+ // namespace is unused now and can be deleted from the dashboard if desired.
+ "durable_objects":{"bindings":[{"name":"ROOMS","class_name":"Duel"},{"name":"CODE_LEDGER","class_name":"CodeLedger"}]},
+ "migrations":[{"tag":"v1","new_sqlite_classes":["Duel"]},{"tag":"v2","new_sqlite_classes":["CodeLedger"]}]
+ // ADMIN_KEY is a Worker secret (wrangler secret put ADMIN_KEY), not set here.
+ // Until it's set, POST /admin/codes/create fails closed (403) for everyone.
 }
