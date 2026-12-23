@@ -139,6 +139,7 @@ function reject29(socket,why){
 function check29(q,classic=false){
  const host=q.get('create')==='1'
  const permitted=new Set(['create','hero','forms','equipped','region','name'])
+ if(classic&&q.get('z')==='1')permitted.add('z')
  if(classic&&q.get('flow')==='1')permitted.add('flow')
  if(host)for(const field of ['title','map','max','teams','direct','kind','duration','listed'])permitted.add(field)
  for(const key of q.keys())if(!permitted.delete(key))return 'field'
@@ -153,9 +154,10 @@ function check29(q,classic=false){
   for(const k of ['direct','teams','listed'])if(!/^[01]$/.test(q.get(k)??'0'))return 'flags'
  }
 }
-function valid29(data){
+function valid29(data,z=false){
  if(typeof data!=='string'||!/^(0|[1-9]\d{0,7})$/.test(data))return false
- const n=Number(data),held=n&8191,pressed=n>>>13
+ const packet=Number(data),n=packet&0x3ffffff,held=n&8191,pressed=n>>>13
+ if(packet>=(z?2**29:2**26))return false
  return n<2**26&&!(held&4096)&&!(pressed&~held)
 }
 export class Lobby {
@@ -178,7 +180,9 @@ export class Lobby {
   this.announce()
   const users=this.members.map(({name,hero,forms,equipped,out})=>({name,hero,forms,equipped,out}))
   const flow38=this.fast32&&this.members.every(m=>m.out||m.flow38)
-  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38}))
+  this.z39=!!flow38&&this.members.every(m=>m.out||m.z39)
+  for(const m of this.members)if(m.queue.length)m.queue[0]&=0x3ffffff
+  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38,z39:this.z39}))
  }
  end(){
   clearTimeout(this.wake29);this.wake29=null
@@ -276,7 +280,7 @@ export class Lobby {
    if(this.live&&!this.continuous)return socket.close(4003,'started')
    if(this.rules.max&&this.members.filter(m=>!m.out).length>=this.rules.max)return socket.close(4002,'full')
   }
-  const p={socket,hero,flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
+  const p={socket,hero,z39:q.get('z')==='1',flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
   if(this.modern){
    const levels=(q.get('forms')||'0').split(',').slice(0,64).map(Number)
    p.forms=[...new Set([0,...levels.filter(n=>Number.isInteger(n)&&n>0&&n<64)])]
@@ -306,7 +310,7 @@ export class Lobby {
     }
     p.credit--
     if(p.credit>12)p.excess=0
-    if(data!=='ping'&&data!=='start'&&!valid29(data)){
+    if(data!=='ping'&&data!=='start'&&!valid29(data,p.z39)){
      this.leave(p);reject29(socket,'packet');return
     }
    }
@@ -332,8 +336,9 @@ export class Lobby {
     const bits=Number(data)
     if(this.fast32){
      p.latest32=bits
-     const taps=(p.queue[0]||0)>>>13
-     p.queue[0]=bits|taps|(taps<<13)
+     const pending=p.queue[0]||0,taps=(pending>>>13)&8191
+     const z=this.z39?((pending>>>26)||(bits>>>26)):0
+     p.queue[0]=(bits&0x3ffffff)|taps|(taps<<13)|(z<<26)
     }else if(p.queue.length>=2){
      // Keep fresh movement and retain short presses from the replaced packet.
      const taps=p.queue[1]>>>13
