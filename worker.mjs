@@ -139,7 +139,10 @@ function reject29(socket,why){
 function check29(q,classic=false){
  const host=q.get('create')==='1'
  const permitted=new Set(['create','hero','forms','equipped','region','name'])
- if(classic&&q.get('z')==='1')permitted.add('z')
+ if(classic&&q.get('z')==='1'){
+  permitted.add('z')
+  if(/^(-1|[0-5])$/.test(q.get('crystal')))permitted.add('crystal')
+ }
  if(classic&&q.get('flow')==='1')permitted.add('flow')
  if(host)for(const field of ['title','map','max','teams','direct','kind','duration','listed'])permitted.add(field)
  for(const key of q.keys())if(!permitted.delete(key))return 'field'
@@ -154,10 +157,10 @@ function check29(q,classic=false){
   for(const k of ['direct','teams','listed'])if(!/^[01]$/.test(q.get(k)??'0'))return 'flags'
  }
 }
-function valid29(data,z=false){
+function valid29(data,z=false,skill=false){
  if(typeof data!=='string'||!/^(0|[1-9]\d{0,8})$/.test(data))return false
  const packet=Number(data),n=packet&0x3ffffff,held=n&8191,pressed=n>>>13
- if(packet>=(z?2**29:2**26))return false
+ if(packet>=(skill?9*2**26:z?2**29:2**26))return false
  return n<2**26&&!(held&4096)&&!(pressed&~held)
 }
 export class Lobby {
@@ -178,11 +181,12 @@ export class Lobby {
    }
   }
   this.announce()
-  const users=this.members.map(({name,hero,forms,equipped,out})=>({name,hero,forms,equipped,out}))
+  const users=this.members.map(({name,hero,forms,equipped,crystal,out})=>({name,hero,forms,equipped,crystal,out}))
   const flow38=this.fast32&&this.members.every(m=>m.out||m.flow38)
   this.z39=!!flow38&&this.members.every(m=>m.out||m.z39)
+  this.skill40=this.z39&&this.members.every(m=>m.out||m.crystal!=null)
   for(const m of this.members)if(m.queue.length)m.queue[0]&=0x3ffffff
-  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38,z39:this.z39}))
+  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38,z39:this.z39,skill40:this.skill40}))
  }
  end(){
   clearTimeout(this.wake29);this.wake29=null
@@ -280,7 +284,7 @@ export class Lobby {
    if(this.live&&!this.continuous)return socket.close(4003,'started')
    if(this.rules.max&&this.members.filter(m=>!m.out).length>=this.rules.max)return socket.close(4002,'full')
   }
-  const p={socket,hero,z39:q.get('z')==='1',flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
+  const p={socket,hero,crystal:q.has('crystal')?Number(q.get('crystal')):null,z39:q.get('z')==='1',flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
   if(this.modern){
    const levels=(q.get('forms')||'0').split(',').slice(0,64).map(Number)
    p.forms=[...new Set([0,...levels.filter(n=>Number.isInteger(n)&&n>0&&n<64)])]
@@ -310,7 +314,7 @@ export class Lobby {
     }
     p.credit--
     if(p.credit>12)p.excess=0
-    if(data!=='ping'&&data!=='start'&&!valid29(data,p.z39)){
+    if(data!=='ping'&&data!=='start'&&!valid29(data,p.z39,p.crystal!=null)){
      this.leave(p);reject29(socket,'packet');return
     }
    }
@@ -337,7 +341,8 @@ export class Lobby {
     if(this.fast32){
      p.latest32=bits
      const pending=p.queue[0]||0,taps=(pending>>>13)&8191
-     const z=this.z39?((pending>>>26)||(bits>>>26)):0
+     const action=(pending>>>26)||(bits>>>26)
+     const z=this.z39&&(action<8||this.skill40)?action:0
      p.queue[0]=(bits&0x3ffffff)|taps|(taps<<13)|(z<<26)
     }else if(p.queue.length>=2){
      // Keep fresh movement and retain short presses from the replaced packet.
