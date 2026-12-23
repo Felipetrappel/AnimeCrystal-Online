@@ -2,6 +2,15 @@
 export default {
  async fetch(req,env){
   const u=new URL(req.url)
+  if(u.pathname==='/content/maps29'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket'){
+   const [client,socket]=Object.values(new WebSocketPair())
+   socket.accept()
+   socket.send('same')
+   socket.close(1000,'done')
+   return new Response(null,{status:101,webSocket:client})
+  }
+  if(u.pathname==='/list/32'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index32')).fetch(req)
+  if(/^\/v32\/[A-F0-9]{10}$/.test(u.pathname)&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName(u.pathname),{locationHint:u.searchParams.get('region')==='US'?'enam':'sam'}).fetch(req)
   if(u.pathname==='/content/test28'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket'){
    const [client,socket]=Object.values(new WebSocketPair())
    socket.accept()
@@ -37,7 +46,7 @@ export class Duel{
  constructor(ctx,env){this.players=[];this.ctx=ctx;this.env=env;this.index=new Map()}
  publish(code,entry){
   const rooms=this.env.ROOMS
-  this.directory??=rooms.get(rooms.idFromName(this.pixel31?'index31':this.continuous?'index30':this.v29?'index29':this.v28?'index28':this.modern?'index27':'index264'))
+  this.directory??=rooms.get(rooms.idFromName(this.classic37?'index32':this.pixel31?'index31':this.continuous?'index30':this.v29?'index29':this.v28?'index28':this.modern?'index27':'index264'))
   this.ctx.waitUntil(this.directory.fetch('https://internal/record',{method:'POST',body:JSON.stringify({code,entry})}).catch(()=>{this.directory=null}))
  }
  async fetch(req){
@@ -51,15 +60,16 @@ export class Duel{
   }
   const [client,socket]=Object.values(new WebSocketPair())
   socket.accept()
-  if(path==='/list/264'||path==='/list/27'||path==='/list/28'||path==='/list/31'||path==='/list/30'||path==='/list/29'){
+  if(path==='/list/264'||path==='/list/27'||path==='/list/28'||path==='/list/32'||path==='/list/31'||path==='/list/30'||path==='/list/29'){
    for(const [key,r] of this.index)if(Date.now()-r.at>70000)this.index.delete(key)
    socket.send(JSON.stringify([...this.index.values()].reverse().map(({at,...entry})=>entry)))
    socket.close(1000,'done')
    return new Response(null,{status:101,webSocket:client})
   }
   const q=new URL(req.url).searchParams
-  if(path.startsWith('/v27/')||path.startsWith('/v28/')||path.startsWith('/v31/')||path.startsWith('/v30/')||path.startsWith('/v29/')){
-   this.pixel31=path.startsWith("/v31/")
+  if(path.startsWith('/v27/')||path.startsWith('/v28/')||path.startsWith('/v32/')||path.startsWith('/v31/')||path.startsWith('/v30/')||path.startsWith('/v29/')){
+   this.classic37=path.startsWith("/v32/")
+   this.pixel31=this.classic37||path.startsWith("/v31/")
    this.continuous=this.pixel31||path.startsWith("/v30/")
    this.v29=this.continuous||path.startsWith('/v29/')
    this.v28=path.startsWith('/v28/')
