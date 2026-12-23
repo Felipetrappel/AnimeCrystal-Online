@@ -155,7 +155,7 @@ function check29(q,classic=false){
  }
 }
 function valid29(data,z=false){
- if(typeof data!=='string'||!/^(0|[1-9]\d{0,7})$/.test(data))return false
+ if(typeof data!=='string'||!/^(0|[1-9]\d{0,8})$/.test(data))return false
  const packet=Number(data),n=packet&0x3ffffff,held=n&8191,pressed=n>>>13
  if(packet>=(z?2**29:2**26))return false
  return n<2**26&&!(held&4096)&&!(pressed&~held)
