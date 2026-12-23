@@ -76,7 +76,7 @@ export class Duel{
    this.modern=true
    this.lobby??=new Lobby(true,entry=>this.publish(path.slice(-10),entry),true)
    if(this.v29){
-    const why=check29(q)
+    const why=check29(q,this.classic37)
     if(why){reject29(socket,why);return new Response(null,{status:101,webSocket:client})}
     this.lobby.guard29=true
     this.lobby.continuous=this.continuous
@@ -136,9 +136,10 @@ function reject29(socket,why){
  console.warn(JSON.stringify({event:'room_guard',reason:why,protocol:29}))
  try{socket.close(4004,'invalid input')}catch{}
 }
-function check29(q){
+function check29(q,classic=false){
  const host=q.get('create')==='1'
  const permitted=new Set(['create','hero','forms','equipped','region','name'])
+ if(classic&&q.get('flow')==='1')permitted.add('flow')
  if(host)for(const field of ['title','map','max','teams','direct','kind','duration','listed'])permitted.add(field)
  for(const key of q.keys())if(!permitted.delete(key))return 'field'
  if(!/^[01]$/.test(q.get('create'))||!/^(0|[1-9]\d?)$/.test(q.get('hero')))return 'selection'
@@ -176,7 +177,8 @@ export class Lobby {
   }
   this.announce()
   const users=this.members.map(({name,hero,forms,equipped,out})=>({name,hero,forms,equipped,out}))
-  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live}))
+  const flow38=this.fast32&&this.members.every(m=>m.out||m.flow38)
+  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38}))
  }
  end(){
   clearTimeout(this.wake29);this.wake29=null
@@ -274,7 +276,7 @@ export class Lobby {
    if(this.live&&!this.continuous)return socket.close(4003,'started')
    if(this.rules.max&&this.members.filter(m=>!m.out).length>=this.rules.max)return socket.close(4002,'full')
   }
-  const p={socket,hero,name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
+  const p={socket,hero,flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
   if(this.modern){
    const levels=(q.get('forms')||'0').split(',').slice(0,64).map(Number)
    p.forms=[...new Set([0,...levels.filter(n=>Number.isInteger(n)&&n>0&&n<64)])]
@@ -285,6 +287,7 @@ export class Lobby {
    this.rules.direct=true
    this.rules.duration=0
    p.last=Date.now()
+   while(this.members.length&&this.members[this.members.length-1].out)this.members.pop()
    const free=this.members.findIndex(m=>m.out)
    if(free>=0)this.members[free]=p
    else this.members.push(p)
