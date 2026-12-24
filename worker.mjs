@@ -142,7 +142,7 @@ function check29(q,classic=false){
  if(classic&&q.get('z')==='1'){
   permitted.add('z')
   if(/^(-1|[0-5])$/.test(q.get('crystal')))permitted.add('crystal')
-  if(q.has('crystal')&&q.get('nova')==='1')permitted.add('nova')
+  if(q.has('crystal')&&['1','2'].includes(q.get('nova')))permitted.add('nova')
  }
  if(classic&&q.get('flow')==='1')permitted.add('flow')
  if(host)for(const field of ['title','map','max','teams','direct','kind','duration','listed'])permitted.add(field)
@@ -187,8 +187,9 @@ export class Lobby {
   this.z39=!!flow38&&this.members.every(m=>m.out||m.z39)
   this.skill40=this.z39&&this.members.every(m=>m.out||m.crystal!=null)
   this.nova41=this.skill40&&this.members.every(m=>m.out||m.nova41)
+  this.beam42=this.nova41&&this.members.every(m=>m.out||m.beam42)
   for(const m of this.members)if(m.queue.length)m.queue[0]&=0x3ffffff
-  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38,z39:this.z39,skill40:this.skill40,nova41:this.nova41}))
+  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38,z39:this.z39,skill40:this.skill40,nova41:this.nova41,beam42:this.beam42}))
  }
  end(){
   clearTimeout(this.wake29);this.wake29=null
@@ -286,7 +287,7 @@ export class Lobby {
    if(this.live&&!this.continuous)return socket.close(4003,'started')
    if(this.rules.max&&this.members.filter(m=>!m.out).length>=this.rules.max)return socket.close(4002,'full')
   }
-  const p={socket,hero,nova41:q.get('nova')==='1',crystal:q.has('crystal')?Number(q.get('crystal')):null,z39:q.get('z')==='1',flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
+  const p={socket,hero,beam42:q.get('nova')==='2',nova41:q.has('nova'),crystal:q.has('crystal')?Number(q.get('crystal')):null,z39:q.get('z')==='1',flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
   if(this.modern){
    const levels=(q.get('forms')||'0').split(',').slice(0,64).map(Number)
    p.forms=[...new Set([0,...levels.filter(n=>Number.isInteger(n)&&n>0&&n<64)])]
