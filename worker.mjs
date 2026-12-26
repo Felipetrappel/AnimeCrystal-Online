@@ -79,7 +79,7 @@ export class Duel{
    this.modern=true
    this.lobby??=new Lobby(true,entry=>this.publish(path.slice(-10),entry),true)
    if(this.v29){
-    const why=check29(q,this.classic37)
+    const why=check29(q,this.classic37,this.dc44)
     if(why){reject29(socket,why);return new Response(null,{status:101,webSocket:client})}
     this.lobby.dc44=this.dc44
     this.lobby.guard29=true
@@ -140,9 +140,13 @@ function reject29(socket,why){
  console.warn(JSON.stringify({event:'room_guard',reason:why,protocol:29}))
  try{socket.close(4004,'invalid input')}catch{}
 }
-function check29(q,classic=false){
+function check29(q,classic=false,dc=false){
  const host=q.get('create')==='1'
  const permitted=new Set(['create','hero','forms','equipped','region','name'])
+ if(dc&&q.get('chat')==='1'){
+  permitted.add('chat')
+  if(/^[a-z0-9]{2,4}$/i.test(q.get('tag')||'')&&!/^(ADM|DEV|GM|CM|YT|VIP)$/i.test(q.get('tag')))permitted.add('tag')
+ }
  if(classic&&q.get('z')==='1'){
   permitted.add('z')
   if(/^(-1|[0-5])$/.test(q.get('crystal')))permitted.add('crystal')
@@ -194,7 +198,7 @@ export class Lobby {
   this.beam42=this.nova41&&this.members.every(m=>m.out||m.beam42)
   this.motion43=this.beam42&&this.members.every(m=>m.out||m.motion43)
   for(const m of this.members)if(m.queue.length)m.queue[0]&=0x3ffffff
-  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,live:this.live,flow38:!!flow38,z39:this.z39,skill40:this.skill40,nova41:this.nova41,beam42:this.beam42,motion43:this.motion43}))
+  this.members.forEach((p,side)=>this.send(p,{...this.rules,users,side,chat46:!!p.chat46,live:this.live,flow38:!!flow38,z39:this.z39,skill40:this.skill40,nova41:this.nova41,beam42:this.beam42,motion43:this.motion43}))
  }
  end(){
   clearTimeout(this.wake29);this.wake29=null
@@ -292,7 +296,7 @@ export class Lobby {
    if(this.live&&!this.continuous)return socket.close(4003,'started')
    if(this.rules.max&&this.members.filter(m=>!m.out).length>=this.rules.max)return socket.close(4002,'full')
   }
-  const p={socket,hero,motion43:q.get('nova')==='3',beam42:['2','3'].includes(q.get('nova')),nova41:q.has('nova'),crystal:q.has('crystal')?Number(q.get('crystal')):null,z39:q.get('z')==='1',flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
+  const p={socket,hero,chat46:this.dc44&&q.get('chat')==='1',tag46:q.get('tag')?.toUpperCase()||'',motion43:q.get('nova')==='3',beam42:['2','3'].includes(q.get('nova')),nova41:q.has('nova'),crystal:q.has('crystal')?Number(q.get('crystal')):null,z39:q.get('z')==='1',flow38:q.get('flow')==='1',name:clean(q.get('name'),16)||'Jogador',queue:[],frames:0}
   if(this.modern){
    const levels=(q.get('forms')||'0').split(',').slice(0,64).map(Number)
    p.forms=[...new Set([0,...levels.filter(n=>Number.isInteger(n)&&n>0&&n<64)])]
@@ -322,6 +326,15 @@ export class Lobby {
     }
     p.credit--
     if(p.credit>12)p.excess=0
+    if(p.chat46&&this.live&&typeof data==='string'&&data.startsWith('say:')){
+     const msg=data.length<=244?data.slice(4).normalize('NFC').replace(/[\x00-\x1f\x7f-\x9f\u200b\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/gu,' ').trim():''
+     if(!msg||[...msg].length>120)return this.send(p,{chatError46:'Use de 1 a 120 caracteres.'})
+     if(now-(p.said46||0)<800)return this.send(p,{chatError46:'Espere um instante para enviar.'})
+     p.said46=now
+     const wire=JSON.stringify({say46:msg,from46:this.members.indexOf(p),name46:p.name,tag46:p.tag46})
+     for(const m of this.members)if(m.chat46&&!m.out&&!(m.socket.bufferedAmount>32768))try{m.socket.send(wire)}catch{}
+     return
+    }
     if(data!=='ping'&&data!=='start'&&!valid29(data,p.z39,p.crystal!=null,p.nova41)){
      this.leave(p);reject29(socket,'packet');return
     }
