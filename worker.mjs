@@ -2,6 +2,13 @@
 export default {
  async fetch(req,env){
   const u=new URL(req.url)
+  if(u.pathname==='/content/chat-v1'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket'){
+   const [client,socket]=Object.values(new WebSocketPair())
+   socket.accept()
+   socket.send(Number(u.searchParams.get('rev'))>=2913?'same':"[\"{\\\"channel\\\":\\\"chat-v1\\\",\\\"base\\\":2912,\\\"rev\\\":2913,\\\"files\\\":{\\\"online.js\\\":\\\"'use strict'\\\\nlet duel21=null,sock21=null,room21='',status21='',url21='https://animecrystal-online.saiyanlegends.workers.dev'\\\\nconst controls21=['left','right','jump','down','punch','dash','charge','guard','trans','ki','volley','special','reserved']\\\\nfunction read21(f,k,tap=false){\\\\n const bit=controls21.indexOf(k)\\\\n return !!(duel21.packet[f.slot24??(f===P?0:1)]&(1<<(bit+(tap?13:0))))\\\\n}\\\\nfunction quit21(msg){\\\\n clearChat46()\\\\n const practice=duel21?.practice!=null\\\\n const ws=sock21;sock21=null;lobby24=null\\\\n if(ws){clearInterval(ws.watch);ws.onmessage=ws.onerror=ws.onopen=ws.onclose=null;ws.close()}\\\\n if(duel21){\\\\n  cfg=duel21.local;duel21=null;window.netActive21=false;resize();clearKeys();screen='menu';modal='';view=practice?'settings':'online';theme()\\\\n }\\\\n status21=msg;room21=''\\\\n}\\\\n\\\\nwindow.autoLabel48='AUTO  /  V'\\\\n\\\"}}\",\"MDZRXNDTVBuPIZdEWFaC7LnIzPv3BwiLJhHLrqLEJTwGTGDvUj3lolA1zZdGGDqF/w7qmVNBeds0yparHvvzvw==\"]")
+   socket.close(1000,'done')
+   return new Response(null,{status:101,webSocket:client})
+  }
   if(u.pathname==='/content/maps29'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket'){
    const [client,socket]=Object.values(new WebSocketPair())
    socket.accept()
