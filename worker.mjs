@@ -9,6 +9,8 @@ export default {
    socket.close(1000,'done')
    return new Response(null,{status:101,webSocket:client})
   }
+  if(u.pathname==='/list/34'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index34')).fetch(req)
+  if(/^\/v34\/[A-F0-9]{10}$/.test(u.pathname)&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName(u.pathname),{locationHint:u.searchParams.get('region')==='US'?'enam':'sam'}).fetch(req)
   if(u.pathname==='/list/33'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index33')).fetch(req)
   if(/^\/v33\/[A-F0-9]{10}$/.test(u.pathname)&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName(u.pathname),{locationHint:u.searchParams.get('region')==='US'?'enam':'sam'}).fetch(req)
   if(u.pathname==='/list/32'&&req.headers.get('Upgrade')?.toLowerCase()==='websocket')return env.ROOMS.get(env.ROOMS.idFromName('index32')).fetch(req)
@@ -48,7 +50,7 @@ export class Duel{
  constructor(ctx,env){this.players=[];this.ctx=ctx;this.env=env;this.index=new Map()}
  publish(code,entry){
   const rooms=this.env.ROOMS
-  this.directory??=rooms.get(rooms.idFromName(this.dc44?'index33':this.classic37?'index32':this.pixel31?'index31':this.continuous?'index30':this.v29?'index29':this.v28?'index28':this.modern?'index27':'index264'))
+  this.directory??=rooms.get(rooms.idFromName(this.roster47?'index34':this.dc44?'index33':this.classic37?'index32':this.pixel31?'index31':this.continuous?'index30':this.v29?'index29':this.v28?'index28':this.modern?'index27':'index264'))
   this.ctx.waitUntil(this.directory.fetch('https://internal/record',{method:'POST',body:JSON.stringify({code,entry})}).catch(()=>{this.directory=null}))
  }
  async fetch(req){
@@ -62,15 +64,16 @@ export class Duel{
   }
   const [client,socket]=Object.values(new WebSocketPair())
   socket.accept()
-  if(path==='/list/33'||path==='/list/264'||path==='/list/27'||path==='/list/28'||path==='/list/32'||path==='/list/31'||path==='/list/30'||path==='/list/29'){
+  if(path==='/list/34'||path==='/list/33'||path==='/list/264'||path==='/list/27'||path==='/list/28'||path==='/list/32'||path==='/list/31'||path==='/list/30'||path==='/list/29'){
    for(const [key,r] of this.index)if(Date.now()-r.at>70000)this.index.delete(key)
    socket.send(JSON.stringify([...this.index.values()].reverse().map(({at,...entry})=>entry)))
    socket.close(1000,'done')
    return new Response(null,{status:101,webSocket:client})
   }
   const q=new URL(req.url).searchParams
-  if(path.startsWith('/v33/')||path.startsWith('/v27/')||path.startsWith('/v28/')||path.startsWith('/v32/')||path.startsWith('/v31/')||path.startsWith('/v30/')||path.startsWith('/v29/')){
-   this.dc44=path.startsWith("/v33/")
+  if(path.startsWith('/v34/')||path.startsWith('/v33/')||path.startsWith('/v27/')||path.startsWith('/v28/')||path.startsWith('/v32/')||path.startsWith('/v31/')||path.startsWith('/v30/')||path.startsWith('/v29/')){
+   this.roster47=path.startsWith("/v34/")
+   this.dc44=this.roster47||path.startsWith("/v33/")
    this.classic37=this.dc44||path.startsWith("/v32/")
    this.pixel31=this.classic37||path.startsWith("/v31/")
    this.continuous=this.pixel31||path.startsWith("/v30/")
@@ -81,6 +84,7 @@ export class Duel{
    if(this.v29){
     const why=check29(q,this.classic37,this.dc44)
     if(why){reject29(socket,why);return new Response(null,{status:101,webSocket:client})}
+    this.lobby.roster47=this.roster47
     this.lobby.dc44=this.dc44
     this.lobby.guard29=true
     this.lobby.continuous=this.continuous
@@ -156,7 +160,7 @@ function check29(q,classic=false,dc=false){
  if(host)for(const field of ['title','map','max','teams','direct','kind','duration','listed'])permitted.add(field)
  for(const key of q.keys())if(!permitted.delete(key))return 'field'
  if(!/^[01]$/.test(q.get('create'))||!/^(0|[1-9]\d?)$/.test(q.get('hero')))return 'selection'
- const cap=formCount[Number(q.get('hero'))]??[7,6,7][Number(q.get('hero'))-70],list=q.get('forms')??'0',start=q.get('equipped')??'0'
+ const cap=formCount[Number(q.get('hero'))]??[7,6,7,6,7,6,7,7,7,7][Number(q.get('hero'))-70],list=q.get('forms')??'0',start=q.get('equipped')??'0'
  if(!cap||!/^0(,[1-6]){0,6}$/.test(list))return 'forms'
  const ids=list.split(',')
  if(!ids.includes(start)||ids.some((n,i)=>+n>=cap||(i&&+n<=+ids[i-1])))return 'forms'
@@ -279,7 +283,7 @@ export class Lobby {
  }
  enter(socket,q,pass=''){
   const host=q.get('create')==='1',hero=Number(q.get('hero'))
-  if(!Number.isInteger(hero)||hero<0||hero>=(this.dc44?73:70))return socket.close(4004,'hero')
+  if(!Number.isInteger(hero)||hero<0||hero>=(this.roster47?80:this.dc44?73:70))return socket.close(4004,'hero')
   if(host){
    if(this.members.length)return socket.close(4002,'busy')
    const map=+q.get('map'),max=+q.get('max'),duration=+q.get('duration')
